@@ -169,6 +169,8 @@ export class RoadRashEngine {
   private prevBtnB = false;
   private prevBtnGrip = false;
   private lastMode: 'desktop' | 'vr' = 'desktop';
+  private activeRefSpace: string = 'local-floor';
+  private vrBaseOffsetY = 0;
 
   private fpsAcc = 0;
   private fpsFrames = 0;
@@ -534,7 +536,7 @@ export class RoadRashEngine {
     this.lastMode = 'vr';
     this.audio.unlock();
     if (!navigator.xr) {
-      this.onVrStatus(false, '当前浏览器不支持 WebXR');
+      this.onVrStatus(false, '当前浏览器不支持 WebXR（请用 PICO 4 自带浏览器直接打开 HTTPS 链接）');
       return false;
     }
     if (!this.readyDone) {
@@ -545,26 +547,69 @@ export class RoadRashEngine {
       this.startRace();
       return true;
     }
-    try {
-      // 必须在点击手势的同步调用栈内直接发起 requestSession（绝不先 await 资源！）
-      const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
-      try { this.renderer.xr.setReferenceSpaceType('local-floor'); } catch { /* ignore */ }
-      this.renderer.xr.setFramebufferScaleFactor(this.fbScale);
-      await this.renderer.xr.setSession(session);
-      if (typeof this.renderer.xr.setFoveation === 'function') {
-        try { this.renderer.xr.setFoveation(this.foveation); } catch { /* ignore */ }
+
+    // 1) 逐级降级申请 immersive-vr 会话，避免某些 PICO 浏览器固件拒绝特定 optionalFeatures
+    const sessionConfigs: Array<XRSessionInit | undefined> = [
+      { optionalFeatures: ['local-floor'] },
+      { optionalFeatures: ['local'] },
+      undefined,
+    ];
+    let session: XRSession | null = null;
+    let lastReqErr = '';
+    for (const cfg of sessionConfigs) {
+      try {
+        session = cfg ? await navigator.xr.requestSession('immersive-vr', cfg) : await navigator.xr.requestSession('immersive-vr');
+        break;
+      } catch (e) {
+        const err = e as Error;
+        lastReqErr = `${err.name}: ${err.message}`;
+        // 如果是用户主动拒绝或安全限制，无需重复重试
+        if (err.name === 'SecurityError') break;
       }
-      this.startRace();
-      session.addEventListener('end', () => {
-        this.running = false;
-        this.audio.setActive(false);
-        this.onVrEnd?.();
-      });
-      return true;
-    } catch (e) {
-      this.onVrStatus(this.vrSupported, `无法启动 VR：${(e as Error).message}`);
+    }
+    if (!session) {
+      this.onVrStatus(
+        this.vrSupported,
+        `requestSession 失败：${lastReqErr}（请关闭其它 VR 标签页、确认不在 PC/串流窗口内，且 PICO 浏览器未开启“电脑版网页”）`
+      );
       return false;
     }
+
+    // 2) 逐级尝试参考空间：local-floor -> local -> viewer（绝不留半死 session）
+    const refSpaces: XRReferenceSpaceType[] = ['local-floor', 'local', 'viewer'];
+    let bound = false;
+    let lastBindErr = '';
+    for (const ref of refSpaces) {
+      try {
+        this.renderer.xr.setReferenceSpaceType(ref);
+        this.renderer.xr.setFramebufferScaleFactor(this.fbScale);
+        await this.renderer.xr.setSession(session);
+        this.activeRefSpace = ref;
+        bound = true;
+        break;
+      } catch (e) {
+        const err = e as Error;
+        lastBindErr = `[${ref}] ${err.name}: ${err.message}`;
+      }
+    }
+    if (!bound) {
+      try { await session.end(); } catch { /* ignore */ }
+      this.onVrStatus(this.vrSupported, `setSession 失败：${lastBindErr}`);
+      return false;
+    }
+
+    if (typeof this.renderer.xr.setFoveation === 'function') {
+      try { this.renderer.xr.setFoveation(this.foveation); } catch { /* ignore */ }
+    }
+    this.vrBaseOffsetY = this.activeRefSpace === 'local-floor' ? 0 : 1.38;
+    this.startRace();
+    session.addEventListener('end', () => {
+      this.running = false;
+      this.vrBaseOffsetY = 0;
+      this.audio.setActive(false);
+      this.onVrEnd?.();
+    });
+    return true;
   }
 
   startDesktop(): void {
@@ -981,10 +1026,12 @@ export class RoadRashEngine {
     const pitch = getRoadPitch(dPlayer);
     placeOnRoad(dPlayer, this.playerLaneX, this._v1, 0);
     this.rig.position.copy(this._v1);
+    if (isVr) this.rig.position.y += this.vrBaseOffsetY;
     const lean = this.steer * (isVr ? 0.08 : 0.19);
     this.rig.rotation.set(pitch, yaw, 0, 'YXZ');
 
-    // 玩家车身 & 相机（桌面）
+    // 玩家车身 & 相机（桌面）；当参考空间降级为 local/viewer 时把车模下移至胸腹前方
+    this.bike.root.position.y = isVr ? -this.vrBaseOffsetY : 0;
     this.bike.root.rotation.z = lean * 1.4;
     this.bike.update(realDt, -this.steer, this.elapsed, this.running ? speedKmh : 118);
     if (!isVr) {
