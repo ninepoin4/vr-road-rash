@@ -397,77 +397,120 @@ export class RoadRashEngine {
 
   private async initAssets(): Promise<void> {
     const loader = new THREE.TextureLoader();
-    const load = (url: string, srgb = true) =>
-      loader.loadAsync(url).then((t) => {
-        if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-        return t;
+    const total = 7;
+    let done = 0;
+    let failed = 0;
+    const updateProgress = () => {
+      this.onVrStatus(
+        this.vrSupported,
+        `正在加载高清贴图 ${done}/${total}${failed ? `（${failed} 项已降级）` : ''}...`
+      );
+    };
+    const loadSafe = (url: string, srgb = true): Promise<THREE.Texture | null> =>
+      new Promise((resolve) => {
+        let settled = false;
+        const finish = (tex: THREE.Texture | null, ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          done++;
+          if (!ok) failed++;
+          updateProgress();
+          resolve(tex);
+        };
+        const timer = window.setTimeout(() => finish(null, false), 9000);
+        loader.load(
+          url,
+          (t) => {
+            if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+            finish(t, true);
+          },
+          undefined,
+          () => finish(null, false)
+        );
       });
-    const [sky, aspA, aspN, aspR, clfA, clfN, cbA, cbN] = await Promise.all([
-      load('./textures/sunset_sky_pano.jpg'),
-      load('./textures/asphalt_albedo.jpg'),
-      load('./textures/asphalt_normal.png', false),
-      load('./textures/asphalt_roughness.png', false),
-      load('./textures/cliff_rock_albedo.jpg'),
-      load('./textures/cliff_rock_normal.png', false),
-      load('./textures/carbon_fiber_albedo.png'),
-      load('./textures/carbon_fiber_normal.png', false),
+
+    updateProgress();
+    const [sky, aspA, aspN, clfA, clfN, cbA, cbN] = await Promise.all([
+      loadSafe('./textures/sunset_sky_pano.jpg'),
+      loadSafe('./textures/asphalt_albedo.jpg'),
+      loadSafe('./textures/asphalt_normal.jpg', false),
+      loadSafe('./textures/cliff_rock_albedo.jpg'),
+      loadSafe('./textures/cliff_rock_normal.jpg', false),
+      loadSafe('./textures/carbon_fiber_albedo.png'),
+      loadSafe('./textures/carbon_fiber_normal.png', false),
     ]);
     if (this.readyDone) return;
 
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    // VR 安全天空球：避免 Three.js WebGLBackground(equirect + backgroundRotation) 在 XRProjectionLayer 下触发离屏黑屏！
-    const skyGeo = new THREE.SphereGeometry(520, 32, 20);
-    const skyMat = new THREE.MeshBasicMaterial({
-      map: sky,
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-    });
-    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
-    this.skyDome.frustumCulled = false;
-    this.skyDome.renderOrder = -10;
-    // SphereGeometry 内表面 u=0.5 天然指向 +X（右侧太平洋海面！），无需额外转 y 轴
-    this.scene.add(this.skyDome);
+    // VR 安全天空球：若全景贴图失败则保留暖暮色底色
+    if (sky) {
+      const skyGeo = new THREE.SphereGeometry(520, 32, 20);
+      const skyMat = new THREE.MeshBasicMaterial({
+        map: sky,
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+      });
+      this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+      this.skyDome.frustumCulled = false;
+      this.skyDome.renderOrder = -10;
+      this.scene.add(this.skyDome);
 
-    // 仅在非 XR 模式下离线烘焙 PMREM 环境反射，并彻底恢复 renderTarget 与 xr.enabled 状态
-    if (!this.noEnv) {
-      try {
-        const prevXr = this.renderer.xr.enabled;
-        const prevRt = this.renderer.getRenderTarget();
-        this.renderer.xr.enabled = false;
-        const skyEnv = sky.clone();
-        skyEnv.mapping = THREE.EquirectangularReflectionMapping;
-        skyEnv.needsUpdate = true;
-        const pmrem = new THREE.PMREMGenerator(this.renderer);
-        pmrem.compileEquirectangularShader();
-        const envRT = pmrem.fromEquirectangular(skyEnv);
-        this.envTex = envRT.texture;
-        this.scene.environment = this.envTex;
-        this.scene.environmentRotation.copy(SKY_ROTATION);
-        pmrem.dispose();
-        skyEnv.dispose();
-        this.renderer.setRenderTarget(prevRt);
-        this.renderer.xr.enabled = prevXr;
-      } catch {
-        this.scene.environment = null;
+      if (!this.noEnv) {
+        try {
+          const prevXr = this.renderer.xr.enabled;
+          const prevRt = this.renderer.getRenderTarget();
+          this.renderer.xr.enabled = false;
+          const skyEnv = sky.clone();
+          skyEnv.mapping = THREE.EquirectangularReflectionMapping;
+          skyEnv.needsUpdate = true;
+          const pmrem = new THREE.PMREMGenerator(this.renderer);
+          pmrem.compileEquirectangularShader();
+          const envRT = pmrem.fromEquirectangular(skyEnv);
+          this.envTex = envRT.texture;
+          this.scene.environment = this.envTex;
+          this.scene.environmentRotation.copy(SKY_ROTATION);
+          pmrem.dispose();
+          skyEnv.dispose();
+          this.renderer.setRenderTarget(prevRt);
+          this.renderer.xr.enabled = prevXr;
+        } catch {
+          this.scene.environment = null;
+        }
       }
     }
 
-    this.world = new CoastalHighwayWorld(
-      { asphaltAlbedo: aspA, asphaltNormal: aspN, asphaltRough: aspR, cliffAlbedo: clfA, cliffNormal: clfN },
-      maxAniso
-    );
-    this.scene.add(this.world.group);
+    try {
+      this.world = new CoastalHighwayWorld(
+        { asphaltAlbedo: aspA, asphaltNormal: aspN, cliffAlbedo: clfA, cliffNormal: clfN },
+        maxAniso
+      );
+      this.scene.add(this.world.group);
 
-    cbA.wrapS = cbA.wrapT = THREE.RepeatWrapping;
-    cbA.repeat.set(4, 4);
-    cbN.wrapS = cbN.wrapT = THREE.RepeatWrapping;
-    cbN.repeat.set(4, 4);
-    this.bike = new PlayerBikeCockpit({ carbonAlbedo: cbA, carbonNormal: cbN });
-    this.rig.add(this.bike.root);
+      if (cbA) {
+        cbA.wrapS = cbA.wrapT = THREE.RepeatWrapping;
+        cbA.repeat.set(4, 4);
+      }
+      if (cbN) {
+        cbN.wrapS = cbN.wrapT = THREE.RepeatWrapping;
+        cbN.repeat.set(4, 4);
+      }
+      this.bike = new PlayerBikeCockpit({ carbonAlbedo: cbA, carbonNormal: cbN });
+      this.rig.add(this.bike.root);
+    } catch (e) {
+      this.onVrStatus(this.vrSupported, `场景初始化异常：${(e as Error).message}`);
+      return;
+    }
 
     this.readyDone = true;
     this.resetEntities();
+    this.onVrStatus(
+      this.vrSupported,
+      this.vrSupported
+        ? `资源就绪 (${total - failed}/${total}) · 点击上方开启 VR 骑行`
+        : `资源就绪 (${total - failed}/${total}) · 未连接头显，可先用电脑试驾`
+    );
   }
 
   private disposeGroup(g: THREE.Object3D): void {

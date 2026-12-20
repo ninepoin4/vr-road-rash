@@ -3,11 +3,10 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { hash, hash2, makeGlowTexture, MeshBuilder, part } from './geoUtils';
 
 export interface WorldTextures {
-  asphaltAlbedo: THREE.Texture;
-  asphaltNormal: THREE.Texture;
-  asphaltRough: THREE.Texture;
-  cliffAlbedo: THREE.Texture;
-  cliffNormal: THREE.Texture;
+  asphaltAlbedo: THREE.Texture | null;
+  asphaltNormal: THREE.Texture | null;
+  cliffAlbedo: THREE.Texture | null;
+  cliffNormal: THREE.Texture | null;
 }
 
 export const ROAD_WIDTH = 13.6; // 双向四车道行车道宽度
@@ -69,18 +68,23 @@ export function placeOnRoad(d: number, laneX: number, out: THREE.Vector3, lift =
 // 程序化贴图
 // ---------------------------------------------------------------------------
 
-function makeRoadAlbedoTexture(img: HTMLImageElement, maxAniso: number): THREE.CanvasTexture {
+function makeRoadAlbedoTexture(img: HTMLImageElement | null, maxAniso: number): THREE.CanvasTexture {
   const S = 1024;
   const PPM = S / (ROAD_HALF * 2); // ≈ 60.95 px/m
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
   const ctx = c.getContext('2d')!;
-  // 2×2 平铺柏油原图
-  for (let iy = 0; iy < 2; iy++) {
-    for (let ix = 0; ix < 2; ix++) {
-      ctx.drawImage(img, ix * (S / 2), iy * (S / 2), S / 2, S / 2);
+  if (img) {
+    // 2×2 平铺柏油原图
+    for (let iy = 0; iy < 2; iy++) {
+      for (let ix = 0; ix < 2; ix++) {
+        ctx.drawImage(img, ix * (S / 2), iy * (S / 2), S / 2, S / 2);
+      }
     }
+  } else {
+    ctx.fillStyle = '#33363c';
+    ctx.fillRect(0, 0, S, S);
   }
   const xPx = (m: number) => (m + ROAD_HALF) * PPM;
   const yPxPerM = S / ROAD_TILE;
@@ -807,29 +811,38 @@ export class CoastalHighwayWorld {
   private glowSpriteMat: THREE.SpriteMaterial | null = null;
 
   constructor(tex: WorldTextures, maxAniso: number) {
-    // ---- 贴图参数 ----
-    const roadAlbedo = makeRoadAlbedoTexture(tex.asphaltAlbedo.image as HTMLImageElement, maxAniso);
+    // ---- 贴图参数（每张均有安全兜底，单张失败绝不白屏/黑屏） ----
+    const roadAlbedo = makeRoadAlbedoTexture(
+      (tex.asphaltAlbedo?.image as HTMLImageElement | undefined) ?? null,
+      maxAniso
+    );
     const roadRough = makeRoadRoughTexture(maxAniso);
     const roadNormal = tex.asphaltNormal;
-    roadNormal.wrapS = THREE.RepeatWrapping;
-    roadNormal.wrapT = THREE.RepeatWrapping;
-    roadNormal.repeat.set(2, 4);
-    roadNormal.anisotropy = Math.min(8, maxAniso);
-    roadNormal.colorSpace = THREE.NoColorSpace;
+    if (roadNormal) {
+      roadNormal.wrapS = THREE.RepeatWrapping;
+      roadNormal.wrapT = THREE.RepeatWrapping;
+      roadNormal.repeat.set(2, 4);
+      roadNormal.anisotropy = Math.min(8, maxAniso);
+      roadNormal.colorSpace = THREE.NoColorSpace;
+    }
 
     const cliffAlbedo = tex.cliffAlbedo;
-    cliffAlbedo.wrapS = cliffAlbedo.wrapT = THREE.RepeatWrapping;
-    cliffAlbedo.anisotropy = Math.min(8, maxAniso);
-    cliffAlbedo.colorSpace = THREE.SRGBColorSpace;
+    if (cliffAlbedo) {
+      cliffAlbedo.wrapS = cliffAlbedo.wrapT = THREE.RepeatWrapping;
+      cliffAlbedo.anisotropy = Math.min(8, maxAniso);
+      cliffAlbedo.colorSpace = THREE.SRGBColorSpace;
+    }
     const cliffNormal = tex.cliffNormal;
-    cliffNormal.wrapS = cliffNormal.wrapT = THREE.RepeatWrapping;
-    cliffNormal.anisotropy = Math.min(4, maxAniso);
-    cliffNormal.colorSpace = THREE.NoColorSpace;
+    if (cliffNormal) {
+      cliffNormal.wrapS = cliffNormal.wrapT = THREE.RepeatWrapping;
+      cliffNormal.anisotropy = Math.min(4, maxAniso);
+      cliffNormal.colorSpace = THREE.NoColorSpace;
+    }
 
     // ---- 1. 柏油路面（分块，单材质不透明，无叠加透明层） ----
     const roadMat = new THREE.MeshStandardMaterial({
       map: roadAlbedo,
-      normalMap: roadNormal,
+      normalMap: roadNormal ?? undefined,
       normalScale: new THREE.Vector2(0.75, 0.75),
       roughnessMap: roadRough,
       roughness: 1.0,
@@ -897,8 +910,9 @@ export class CoastalHighwayWorld {
 
     // ---- 3. 左侧层叠海崖（连续崖壁 + 地层色带） ----
     const cliffMat = new THREE.MeshStandardMaterial({
-      map: cliffAlbedo,
-      normalMap: cliffNormal,
+      color: cliffAlbedo ? 0xffffff : 0xb87650,
+      map: cliffAlbedo ?? undefined,
+      normalMap: cliffNormal ?? undefined,
       normalScale: new THREE.Vector2(1.5, 1.5),
       vertexColors: true,
       roughness: 0.9,
@@ -1302,7 +1316,7 @@ export class CoastalHighwayWorld {
     this.group.add(this.finishArch);
   }
 
-  private buildLighthouse(cliffAlbedo: THREE.Texture): THREE.Group {
+  private buildLighthouse(cliffAlbedo: THREE.Texture | null): THREE.Group {
     const g = new THREE.Group();
     const D = 1010;
     const XL = 35;
@@ -1311,7 +1325,7 @@ export class CoastalHighwayWorld {
     g.position.set(base.x, 0, base.z);
 
     // 礁岛
-    const rockMat = new THREE.MeshStandardMaterial({ map: cliffAlbedo, color: 0x8f7d72, roughness: 0.95 });
+    const rockMat = new THREE.MeshStandardMaterial({ map: cliffAlbedo ?? undefined, color: 0x8f7d72, roughness: 0.95 });
     const rockGeo = makeRockGeo(9.1);
     const islets: Array<[number, number, number, number, number, number]> = [
       [0, -1.8, 0, 9.5, 7.5, 8.5],
