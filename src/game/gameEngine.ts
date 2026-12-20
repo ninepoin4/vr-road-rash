@@ -97,10 +97,13 @@ export class RoadRashEngine {
 
   private world: CoastalHighwayWorld | null = null;
   private bike: PlayerBikeCockpit | null = null;
+  private skyDome: THREE.Mesh | null = null;
   private rivals: RivalRider[] = [];
   private traffic: TrafficCar[] = [];
   private ready: Promise<void>;
   private readyDone = false;
+  private noEnv = false;
+  private envTex: THREE.Texture | null = null;
 
   // 粒子 / 贴地阴影 / 尾灯光晕 / 血条
   private sparkMesh: THREE.InstancedMesh;
@@ -207,6 +210,7 @@ export class RoadRashEngine {
     if (Number.isFinite(fsq)) this.fbScale = THREE.MathUtils.clamp(fsq, 0.6, 1.4);
     const fvq = parseFloat(qp.get('fove') ?? '');
     if (Number.isFinite(fvq)) this.foveation = THREE.MathUtils.clamp(fvq, 0, 1);
+    this.noEnv = qp.get('noenv') === '1';
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -220,6 +224,13 @@ export class RoadRashEngine {
     this.curDpr = Math.min(window.devicePixelRatio || 1, 1.5);
     this.renderer.setPixelRatio(this.curDpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+
+    // 保底暖暮色背景，绝不纯黑
+    this.scene.background = new THREE.Color(0x3a202c);
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.showBanner('WebGL 上下文丢失，请刷新页面', 10);
+    });
 
     this.camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
     this.camera.position.set(0, 1.48, -0.18);
@@ -402,16 +413,43 @@ export class RoadRashEngine {
     if (this.readyDone) return;
 
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    // 全景图同时做天空球 + PMREM 环境反射；旋转到与三维地平线 / 太阳方向一致（落日悬于右侧海面）
-    sky.mapping = THREE.EquirectangularReflectionMapping;
-    this.scene.background = sky;
-    this.scene.backgroundRotation.copy(SKY_ROTATION);
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    pmrem.compileEquirectangularShader();
-    const envRT = pmrem.fromEquirectangular(sky);
-    this.scene.environment = envRT.texture;
-    this.scene.environmentRotation.copy(SKY_ROTATION);
-    pmrem.dispose();
+    // VR 安全天空球：避免 Three.js WebGLBackground(equirect + backgroundRotation) 在 XRProjectionLayer 下触发离屏黑屏！
+    const skyGeo = new THREE.SphereGeometry(520, 32, 20);
+    const skyMat = new THREE.MeshBasicMaterial({
+      map: sky,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.skyDome.frustumCulled = false;
+    this.skyDome.renderOrder = -10;
+    // SphereGeometry 内表面 u=0.5 天然指向 +X（右侧太平洋海面！），无需额外转 y 轴
+    this.scene.add(this.skyDome);
+
+    // 仅在非 XR 模式下离线烘焙 PMREM 环境反射，并彻底恢复 renderTarget 与 xr.enabled 状态
+    if (!this.noEnv) {
+      try {
+        const prevXr = this.renderer.xr.enabled;
+        const prevRt = this.renderer.getRenderTarget();
+        this.renderer.xr.enabled = false;
+        const skyEnv = sky.clone();
+        skyEnv.mapping = THREE.EquirectangularReflectionMapping;
+        skyEnv.needsUpdate = true;
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        pmrem.compileEquirectangularShader();
+        const envRT = pmrem.fromEquirectangular(skyEnv);
+        this.envTex = envRT.texture;
+        this.scene.environment = this.envTex;
+        this.scene.environmentRotation.copy(SKY_ROTATION);
+        pmrem.dispose();
+        skyEnv.dispose();
+        this.renderer.setRenderTarget(prevRt);
+        this.renderer.xr.enabled = prevXr;
+      } catch {
+        this.scene.environment = null;
+      }
+    }
 
     this.world = new CoastalHighwayWorld(
       { asphaltAlbedo: aspA, asphaltNormal: aspN, asphaltRough: aspR, cliffAlbedo: clfA, cliffNormal: clfN },
@@ -492,29 +530,40 @@ export class RoadRashEngine {
     }
   }
 
-  async startVr(): Promise<void> {
+  async startVr(): Promise<boolean> {
     this.lastMode = 'vr';
     this.audio.unlock();
-    await this.ready;
-    if (!navigator.xr) return;
+    if (!navigator.xr) {
+      this.onVrStatus(false, '当前浏览器不支持 WebXR');
+      return false;
+    }
+    if (!this.readyDone) {
+      this.onVrStatus(this.vrSupported, '高清贴图仍在加载中，请稍候 1–2 秒再点击「进入 VR 骑行」');
+      return false;
+    }
     if (this.renderer.xr.isPresenting) {
       this.startRace();
-      return;
+      return true;
     }
     try {
-      const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
-      this.renderer.xr.setReferenceSpaceType('local-floor');
+      // 必须在点击手势的同步调用栈内直接发起 requestSession（绝不先 await 资源！）
+      const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+      try { this.renderer.xr.setReferenceSpaceType('local-floor'); } catch { /* ignore */ }
       this.renderer.xr.setFramebufferScaleFactor(this.fbScale);
       await this.renderer.xr.setSession(session);
-      try { this.renderer.xr.setFoveation(this.foveation); } catch { /* ignore */ }
+      if (typeof this.renderer.xr.setFoveation === 'function') {
+        try { this.renderer.xr.setFoveation(this.foveation); } catch { /* ignore */ }
+      }
       this.startRace();
       session.addEventListener('end', () => {
         this.running = false;
         this.audio.setActive(false);
         this.onVrEnd?.();
       });
+      return true;
     } catch (e) {
-      this.onVrStatus(false, `无法启动 VR：${(e as Error).message}`);
+      this.onVrStatus(this.vrSupported, `无法启动 VR：${(e as Error).message}`);
+      return false;
     }
   }
 
@@ -793,14 +842,8 @@ export class RoadRashEngine {
     this.adaptAcc = 0;
     this.adaptFrames = 0;
     if (this.renderer.xr.isPresenting) {
-      // VR：帧率不足 → 加强固定注视点渲染（降低边缘像素着色开销）；富余 → 回调更清晰
-      if (fps < 64 && this.foveation < 0.92) {
-        this.foveation = Math.min(0.92, this.foveation + 0.18);
-        try { this.renderer.xr.setFoveation(this.foveation); } catch { /* ignore */ }
-      } else if (fps > 84 && this.foveation > 0.5) {
-        this.foveation = Math.max(0.5, this.foveation - 0.08);
-        try { this.renderer.xr.setFoveation(this.foveation); } catch { /* ignore */ }
-      }
+      // PICO 4 浏览器某些版本在运行期动态改 fixedFoveation 易触发层闪烁/黑屏，因此仅在进会话时设置一次
+      return;
     } else {
       // 桌面：动态分辨率
       const cap = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -1282,7 +1325,8 @@ export class RoadRashEngine {
     }
     if (streakDirty) this.streakMesh.instanceMatrix.needsUpdate = true;
 
-    // 世界动态（海面时间 / 灯塔光束 / 终点拱门显隐）
+    // 世界动态（海面时间 / 灯塔光束 / 终点拱门显隐）+ 天空球跟随玩家永不穿出
+    if (this.skyDome) this.skyDome.position.copy(this.rig.position);
     this.world.update(dPlayer, this.elapsed);
 
     // 仪表盘（含排名 / 里程 / KO / 连击）
@@ -1296,7 +1340,17 @@ export class RoadRashEngine {
       combo: this.combo,
     });
 
-    this.renderer.render(this.scene, this.camera);
+    try {
+      this.renderer.render(this.scene, this.camera);
+    } catch (err) {
+      // 若 PMREM 环境贴图在某款移动 WebGL 驱动上异常，自动降级剔除环境贴图保画面！
+      if (this.scene.environment) {
+        this.scene.environment = null;
+        this.showBanner('已切换 VR 兼容渲染模式', 3);
+      } else {
+        this.showBanner(`渲染异常：${(err as Error).message}`, 5);
+      }
+    }
 
     this.onHud({
       place: place || 8,

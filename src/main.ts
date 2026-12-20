@@ -139,10 +139,13 @@ const engine = new RoadRashEngine(canvas, {
 });
 
 btnVr.addEventListener('click', () => {
-  menuOverlay.hidden = true;
-  resultOverlay.hidden = true;
-  hud.hidden = false;
-  void engine.startVr();
+  void engine.startVr().then((ok) => {
+    if (ok) {
+      menuOverlay.hidden = true;
+      resultOverlay.hidden = true;
+      hud.hidden = false;
+    }
+  });
 });
 
 btnDesktop.addEventListener('click', () => {
