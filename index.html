@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23140c18'/%3E%3Cpath d='M5 20h22l-3 5H9z' fill='%23ff9a2e'/%3E%3Ccircle cx='10' cy='20' r='3.4' fill='%23140c18' stroke='%23ffb23e' stroke-width='2'/%3E%3Ccircle cx='22' cy='20' r='3.4' fill='%23140c18' stroke='%23ffb23e' stroke-width='2'/%3E%3Cpath d='M11 17l4-7h4l3 7' fill='none' stroke='%23ff3355' stroke-width='2.6' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <title>落日暴走 VR · SUNSET RASH 3000</title>
+  </head>
+  <body>
+    <canvas id="game-canvas"></canvas>
+    <div id="speed-lines" hidden></div>
+    <div id="hit-flash" hidden></div>
+
+    <!-- 驾驶 HUD -->
+    <div id="hud" hidden>
+      <div class="hud-tl">
+        <div class="pos-badge"><span id="hud-pos">8</span><small>/ 8</small></div>
+        <div class="dist-box">
+          <div class="dist-label">黄金海岸公路</div>
+          <div class="dist-val" id="hud-dist">0 / 3000 m</div>
+          <div class="dist-bar"><div id="dist-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="hud-tc" id="hud-banner" hidden></div>
+
+      <div class="hud-tr">
+        <div class="stat-pill">KO <b id="hud-ko">0</b> · 擦身 <b id="hud-near">0</b></div>
+        <div class="stat-pill combo" id="hud-combo" hidden>连击 <b id="hud-combo-x">x2</b></div>
+        <div class="stat-pill metrics"><span id="hud-fps">-- FPS</span> <span id="hud-dc">-- DC</span></div>
+        <div class="hp-bar"><div id="hp-fill"></div></div>
+      </div>
+
+      <div class="hud-bl">
+        <div class="weapon-row" id="weapon-row">
+          <span class="wp active" data-w="bat">1 合金球棒<em>中距</em></span>
+          <span class="wp" data-w="chain">2 狂暴铁链<em>群攻</em></span>
+          <span class="wp" data-w="fist">3 重拳飞踹<em>击退</em></span>
+        </div>
+        <div class="nitro-wrap">
+          <span>NITRO</span>
+          <div class="nitro-bar"><div id="nitro-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="hud-br">
+        <div class="speed-num" id="hud-speed">120</div>
+        <div class="speed-unit">KM/H</div>
+      </div>
+    </div>
+
+    <!-- 启动菜单 -->
+    <div id="menu-overlay" class="overlay">
+      <div class="card">
+        <div class="eyebrow">WEBXR · PBR 落日海岸 · 灯塔/礁岛/车流 · PICO 4 帧率自适应</div>
+        <h1>落日暴走 VR</h1>
+        <p class="desc">
+          驾驶酒红重型街车疾驰在加州一号黄金落日海岸公路：真实弯道与缓坡、层叠海崖、灯塔与礁岛、来往车流和七名暴走骑手。敌骑会蓄力挥击——抢先命中可触发「反击打断」伤害加成；合金球棒中距稳健、狂暴铁链横扫群攻、重拳击退并回充氮气；连击 KO、检查点奖励、贴身擦过一路冲过 3000m 终点！
+        </p>
+        <div class="actions">
+          <button id="btn-vr" class="btn-primary">进入 VR 骑行 (WebXR)</button>
+          <button id="btn-desktop" class="btn-secondary">电脑键盘试驾</button>
+        </div>
+        <div id="vr-tip" class="tip">正在检测 WebXR 头显...</div>
+        <div class="controls-note">
+          <b>电脑键鼠：</b><code>A/D</code> 左右压弯 · <code>W/S</code> 加减速 · <code>Shift</code> 氮气 · <code>Q/右键</code> 左挥 · <code>E/左键</code> 右挥 · <code>Space</code> 飞踹 · <code>1/2/3</code> 切换武器<br />
+          <b>PICO 4 手柄：</b>左摇杆压弯 · 左扳机氮气 · 右扳机加速 · 右握把飞踹 · 右手挥动武器暴打贴身对手 · B 切武器
+        </div>
+      </div>
+    </div>
+
+    <!-- 终点 / 崩溃结算 -->
+    <div id="result-overlay" class="overlay" hidden>
+      <div class="card result-card">
+        <div class="eyebrow" id="res-eyebrow">赛事结束</div>
+        <h2 id="res-title">第 1 名！</h2>
+        <div class="res-grid" id="res-grid"></div>
+        <div class="actions center">
+          <button id="btn-replay" class="btn-primary">再来一局</button>
+          <button id="btn-menu" class="btn-secondary">返回菜单</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
