@@ -568,10 +568,30 @@ export class RoadRashEngine {
       return;
     }
     try {
-      this.vrSupported = await navigator.xr.isSessionSupported('immersive-vr');
-      this.onVrStatus(this.vrSupported, this.vrSupported ? '检测到 WebXR 头显！点击上方开启骑行' : '未连接头显（可先用电脑试驾）');
-    } catch {
-      this.onVrStatus(false, '请使用 HTTPS 或 localhost 访问');
+      let timedOut = false;
+      const supported = await Promise.race<boolean>([
+        navigator.xr.isSessionSupported('immersive-vr'),
+        new Promise<boolean>((resolve) =>
+          window.setTimeout(() => {
+            timedOut = true;
+            resolve(true);
+          }, 4000)
+        ),
+      ]);
+      this.vrSupported = supported;
+      if (this.readyDone || !supported || timedOut) {
+        this.onVrStatus(
+          this.vrSupported,
+          timedOut
+            ? 'WebXR 检测超时（已放开按钮，可直接点击尝试进入）'
+            : this.vrSupported
+              ? '检测到 WebXR 头显！点击上方开启骑行'
+              : '未连接头显（可先用电脑试驾）'
+        );
+      }
+    } catch (e) {
+      this.vrSupported = false;
+      this.onVrStatus(false, `WebXR 检测异常：${(e as Error).message}`);
     }
   }
 

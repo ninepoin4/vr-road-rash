@@ -33,6 +33,15 @@ const btnMenu = $<HTMLButtonElement>('btn-menu');
 const vrTip = $<HTMLDivElement>('vr-tip');
 const weaponEls = Array.from(document.querySelectorAll<HTMLSpanElement>('#weapon-row .wp'));
 
+// 全局错误捕获：任何 JS 异常或未处理 Promise 错误直接展示在菜单提示栏，绝不静默卡死
+window.addEventListener('error', (ev) => {
+  vrTip.textContent = `脚本异常：${ev.message || '未知错误'}`;
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  const msg = ev.reason instanceof Error ? ev.reason.message : String(ev.reason);
+  vrTip.textContent = `异步异常：${msg}`;
+});
+
 function setText(el: HTMLElement, t: string): void {
   if (el.textContent !== t) el.textContent = t;
 }
